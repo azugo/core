@@ -816,3 +816,26 @@ func TestResponseErrorUsesSmallerClientLimit(t *testing.T) {
 	qt.Check(t, qt.Equals(resp.maxBodySize, 1024))
 	qt.Check(t, qt.ErrorMatches(resp.Error(), "unexpected response status 502: x{100}"))
 }
+
+func TestResponseErrorDecodesCompressedJSON(t *testing.T) {
+	// Longer than the 100-byte excerpt, so the whole JSON body must be decoded.
+	msg := strings.Repeat("m", 200)
+
+	s := newTestHttpServer()
+	s.Handler = func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(StatusBadRequest)
+		ctx.SetContentTypeBytes(strContentTypeJSON)
+		ctx.Response.Header.Set(HeaderContentEncoding, "gzip")
+		ctx.SetBody(fasthttp.AppendGzipBytes(nil, []byte(`{"errors":[{"type":"Bad","message":"`+msg+`"}]}`)))
+	}
+	s.Start()
+	defer s.Stop()
+
+	for range 3 {
+		_, err := NewClient(s.DialContext()).Get("http://localhost:8080/")
+
+		var e ErrorResponse
+		qt.Assert(t, qt.ErrorAs(err, &e))
+		qt.Check(t, qt.Equals(e.Errors[0].Message, msg))
+	}
+}

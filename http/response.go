@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/goccy/go-json"
+	"github.com/valyala/bytebufferpool"
 	"github.com/valyala/fasthttp"
 )
 
@@ -41,34 +42,54 @@ func (r Response) Error() error {
 	case StatusUnauthorized:
 		return UnauthorizedError{}
 	default:
-		// The body is capped, as only its start makes the message; a streamed one keeps its start.
 		limit := 1024 * 1024 // 1 MiB
 		if r.maxBodySize > 0 && r.maxBodySize < limit {
 			limit = r.maxBodySize
 		}
 
+		enc := r.Header.ContentEncoding()
+		isJSON := bytes.Equal(r.Header.ContentType(), strContentTypeJSON)
+
+		// Only the first 100 bytes of a body that is not JSON make the message.
+		decodeLimit := limit
+		if !isJSON {
+			decodeLimit = min(limit, 100)
+		}
+
 		if r.IsBodyStream() {
-			raw, _ := r.ReadBody(limit)
+			readLimit := limit
+			if len(enc) == 0 {
+				readLimit = decodeLimit
+			}
+
+			raw, _ := r.ReadBody(readLimit)
 			r.SetBodyRaw(raw)
 		}
+
+		buf := bytebufferpool.Get()
+		defer bytebufferpool.Put(buf)
 
 		// The Append functions keep what they decoded before hitting the limit.
 		var body []byte
 
-		switch enc := r.Header.ContentEncoding(); {
+		switch {
 		case len(enc) == 0:
 			body = r.Body()
 		case bytes.EqualFold(enc, []byte("gzip")):
-			body, _ = fasthttp.AppendGunzipBytesWithLimit(nil, r.Body(), limit)
+			buf.B, _ = fasthttp.AppendGunzipBytesWithLimit(buf.B[:0], r.Body(), decodeLimit)
+			body = buf.B
 		case bytes.EqualFold(enc, []byte("deflate")):
-			body, _ = fasthttp.AppendInflateBytesWithLimit(nil, r.Body(), limit)
+			buf.B, _ = fasthttp.AppendInflateBytesWithLimit(buf.B[:0], r.Body(), decodeLimit)
+			body = buf.B
 		case bytes.EqualFold(enc, []byte("br")):
-			body, _ = fasthttp.AppendUnbrotliBytesWithLimit(nil, r.Body(), limit)
+			buf.B, _ = fasthttp.AppendUnbrotliBytesWithLimit(buf.B[:0], r.Body(), decodeLimit)
+			body = buf.B
 		case bytes.EqualFold(enc, []byte("zstd")):
-			body, _ = fasthttp.AppendUnzstdBytesWithLimit(nil, r.Body(), limit)
+			buf.B, _ = fasthttp.AppendUnzstdBytesWithLimit(buf.B[:0], r.Body(), decodeLimit)
+			body = buf.B
 		}
 
-		if len(body) > 0 && bytes.Equal(r.Header.ContentType(), strContentTypeJSON) {
+		if len(body) > 0 && isJSON {
 			e := ErrorResponse{}
 			if err := json.Unmarshal(body, &e); err == nil && len(e.Errors) > 0 {
 				return e
