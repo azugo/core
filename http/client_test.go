@@ -690,3 +690,129 @@ func TestResponseReadBody(t *testing.T) {
 		})
 	}
 }
+
+func TestGetRequestLimitsDecodedBody(t *testing.T) {
+	s := newTestHttpServer()
+	s.Handler = func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(HeaderContentEncoding, "gzip")
+		ctx.SetBody(fasthttp.AppendGzipBytes(nil, make([]byte, 1<<20)))
+	}
+	s.Start()
+	defer s.Stop()
+
+	c := NewClient(s.DialContext(), MaxResponseBody(64<<10))
+	_, err := c.Get("http://localhost:8080/")
+	qt.Check(t, qt.ErrorIs(err, fasthttp.ErrBodyTooLarge))
+}
+
+func TestClientWithConfigurationMaxResponseBody(t *testing.T) {
+	s := newTestHttpServer()
+	s.Handler = func(ctx *fasthttp.RequestCtx) {
+		ctx.SetBody(make([]byte, 64<<10))
+	}
+	s.Start()
+	defer s.Stop()
+
+	cfg := &Configuration{
+		Clients: map[string]NamedClient{
+			"small": {BaseURL: "http://localhost:8080", MaxResponseBody: 1024},
+			"plain": {BaseURL: "http://localhost:8080"},
+		},
+	}
+
+	base := NewClient(s.DialContext(), cfg)
+
+	small, err := base.WithConfiguration("small")
+	qt.Assert(t, qt.IsNil(err))
+
+	_, err = small.Get("/")
+	qt.Check(t, qt.ErrorIs(err, fasthttp.ErrBodyTooLarge))
+
+	again, err := base.WithConfiguration("small")
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(again.(*client).c, small.(*client).c))
+
+	plain, err := base.WithConfiguration("plain")
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(plain.(*client).c, base.(*client).c))
+
+	body, err := plain.Get("/")
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.HasLen(body, 64<<10))
+
+	// A named client derives from the root client, not from the one it is called on.
+	chained, err := small.WithConfiguration("plain")
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(chained.(*client).c, base.(*client).c))
+
+	// A changed limit gets a new client instead of the cached one.
+	cfg.Clients["small"] = NamedClient{BaseURL: "http://localhost:8080", MaxResponseBody: 128 << 10}
+
+	larger, err := base.WithConfiguration("small")
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(larger.(*client).c.MaxResponseBodySize, 128<<10))
+
+	body, err = larger.Get("/")
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.HasLen(body, 64<<10))
+}
+
+func TestGetRequestLimitsStreamedBody(t *testing.T) {
+	s := newTestHttpServer()
+	s.Handler = func(ctx *fasthttp.RequestCtx) {
+		if string(ctx.Path()) == "/error" {
+			ctx.SetStatusCode(StatusInternalServerError)
+		}
+
+		ctx.SetBody(bytes.Repeat([]byte("x"), 4<<20))
+	}
+	s.Start()
+	defer s.Stop()
+
+	c := NewClient(s.DialContext(), StreamResponse(true), MaxResponseBody(64<<10))
+
+	_, err := c.Get("http://localhost:8080/")
+	qt.Check(t, qt.ErrorIs(err, fasthttp.ErrBodyTooLarge))
+
+	// Unlimited, a streamed error body is still read only up to the excerpt cap.
+	_, err = NewClient(s.DialContext(), StreamResponse(true)).Get("http://localhost:8080/error")
+	qt.Check(t, qt.ErrorMatches(err, "unexpected response status 500: x{100}"))
+}
+
+func TestResponseErrorKeepsExcerptOfLargeBody(t *testing.T) {
+	s := newTestHttpServer()
+	s.Handler = func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(StatusBadGateway)
+		ctx.Response.Header.Set(HeaderContentEncoding, "gzip")
+		ctx.SetBody(fasthttp.AppendGzipBytes(nil, bytes.Repeat([]byte("x"), 2<<20)))
+	}
+	s.Start()
+	defer s.Stop()
+
+	_, err := NewClient(s.DialContext()).Get("http://localhost:8080/")
+	qt.Check(t, qt.ErrorMatches(err, "unexpected response status 502: x{100}"))
+}
+
+func TestResponseErrorUsesSmallerClientLimit(t *testing.T) {
+	s := newTestHttpServer()
+	s.Handler = func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(StatusBadGateway)
+		ctx.Response.Header.Set(HeaderContentEncoding, "gzip")
+		ctx.SetBody(fasthttp.AppendGzipBytes(nil, bytes.Repeat([]byte("x"), 64<<10)))
+	}
+	s.Start()
+	defer s.Stop()
+
+	c := NewClient(s.DialContext(), MaxResponseBody(1024))
+
+	resp := c.NewResponse()
+	defer c.ReleaseResponse(resp)
+
+	req := c.NewRequest()
+	defer c.ReleaseRequest(req)
+	qt.Assert(t, qt.IsNil(req.SetRequestURL("http://localhost:8080/")))
+	qt.Assert(t, qt.IsNil(c.Do(req, resp)))
+
+	qt.Check(t, qt.Equals(resp.maxBodySize, 1024))
+	qt.Check(t, qt.ErrorMatches(resp.Error(), "unexpected response status 502: x{100}"))
+}

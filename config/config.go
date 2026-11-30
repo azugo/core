@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"azugo.io/core/http"
 	"azugo.io/core/validation"
 
 	"github.com/spf13/cobra"
@@ -32,6 +33,8 @@ type Configuration struct {
 	Cache *Cache
 	// Log configuration section.
 	Log *Log
+	// HTTPClient configuration section.
+	HTTPClient *http.Configuration `mapstructure:"http_client"`
 }
 
 // New returns a new configuration.
@@ -100,6 +103,7 @@ func Bind[T any](c *T, prefix string, v *viper.Viper) *T {
 func (c *Configuration) Bind(_ string, v *viper.Viper) {
 	c.Cache = Bind(c.Cache, "cache", v)
 	c.Log = Bind(c.Log, "log", v)
+	c.HTTPClient = Bind(c.HTTPClient, "http_client", v)
 }
 
 // Core returns the core configuration.
@@ -208,6 +212,10 @@ func (c *Configuration) Validate(validate *validation.Validate) error {
 	}
 
 	if err := c.Log.Validate(validate); err != nil {
+		return err
+	}
+
+	if err := c.HTTPClient.Validate(validate); err != nil {
 		return err
 	}
 

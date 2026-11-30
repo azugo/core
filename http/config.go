@@ -6,7 +6,9 @@ import (
 
 // NamedClient represents the configuration for the named client instance.
 type NamedClient struct {
-	BaseURL string `mapstructure:"base_url" validate:"required http_url"`
+	BaseURL string `mapstructure:"base_url" validate:"required,http_url"`
+	// MaxResponseBody caps the response body the client reads, encoded and decoded.
+	MaxResponseBody int `mapstructure:"max_response_body" validate:"min=0"`
 }
 
 // Configuration represents the configuration for the HTTP client.

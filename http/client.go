@@ -105,6 +105,11 @@ type clientOpts struct {
 	ResponseMod   []ResponseFunc
 	Configuration *Configuration
 	Instrumenter  instrumenter.Instrumenter
+	// root is the client named configurations derive from.
+	root *fasthttp.Client
+	// named holds the clients of named configurations that need their own settings, by name.
+	named     map[string]*fasthttp.Client
+	namedLock sync.Mutex
 }
 
 type client struct {
@@ -149,24 +154,27 @@ func NewClient(opt ...Option) Client {
 		retryIfErr = defaultRetryIfErr
 	}
 
+	fc := &fasthttp.Client{
+		Name:                opts.UserAgent,
+		TLSConfig:           opts.TLSConfig,
+		Dial:                opts.Dial,
+		Transport:           opts.Transport,
+		RetryIfErr:          retryIfErr,
+		StreamResponseBody:  opts.StreamResponse,
+		ReadTimeout:         opts.Timeout,
+		WriteTimeout:        opts.Timeout,
+		MaxResponseBodySize: opts.MaxResponseBody,
+	}
+
 	return &client{
 		clientOpts: &clientOpts{
 			RequestMod:    opts.RequestModifiers,
 			ResponseMod:   opts.ResponseModifiers,
 			Configuration: opts.Configuration,
 			Instrumenter:  opts.Instrumenter,
+			root:          fc,
 		},
-		c: &fasthttp.Client{
-			Name:                opts.UserAgent,
-			TLSConfig:           opts.TLSConfig,
-			Dial:                opts.Dial,
-			Transport:           opts.Transport,
-			RetryIfErr:          retryIfErr,
-			StreamResponseBody:  opts.StreamResponse,
-			ReadTimeout:         opts.Timeout,
-			WriteTimeout:        opts.Timeout,
-			MaxResponseBodySize: opts.MaxResponseBody,
-		},
+		c:       fc,
 		baseURL: opts.BaseURL,
 		ctx:     opts.Context,
 	}
@@ -186,6 +194,8 @@ func (c client) Do(req *Request, resp *Response) error {
 			return c.ctx.Err()
 		}
 	}
+
+	resp.maxBodySize = c.c.MaxResponseBodySize
 
 	finish := c.Instrumenter.Observe(c.ctx, InstrumentationRequest, req, resp)
 
@@ -254,7 +264,30 @@ func (c client) WithConfiguration(name string) (Client, error) {
 		return nil, fmt.Errorf("client %q not found", name)
 	}
 
-	return c.WithBaseURL(cl.BaseURL), nil
+	fc := c.root
+	if cl.MaxResponseBody > 0 && cl.MaxResponseBody != fc.MaxResponseBodySize {
+		c.namedLock.Lock()
+
+		if nc, ok := c.named[name]; ok && nc.MaxResponseBodySize == cl.MaxResponseBody {
+			fc = nc
+		} else if nc, ok := (client{clientOpts: c.clientOpts, c: c.root, ctx: c.ctx}).WithOptions(MaxResponseBody(cl.MaxResponseBody)).(*client); ok {
+			if c.named == nil {
+				c.named = make(map[string]*fasthttp.Client)
+			}
+
+			c.named[name] = nc.c
+			fc = nc.c
+		}
+
+		c.namedLock.Unlock()
+	}
+
+	return &client{
+		clientOpts: c.clientOpts,
+		baseURL:    cl.BaseURL,
+		c:          fc,
+		ctx:        c.ctx,
+	}, nil
 }
 
 // WithOptions returns a new client with additional options applied.
@@ -286,24 +319,27 @@ func (c client) WithOptions(opt ...Option) Client {
 		retryIfErr = defaultRetryIfErr
 	}
 
+	fc := &fasthttp.Client{
+		Name:                opts.UserAgent,
+		TLSConfig:           opts.TLSConfig,
+		Dial:                opts.Dial,
+		Transport:           opts.Transport,
+		RetryIfErr:          retryIfErr,
+		StreamResponseBody:  opts.StreamResponse,
+		ReadTimeout:         opts.Timeout,
+		WriteTimeout:        opts.Timeout,
+		MaxResponseBodySize: opts.MaxResponseBody,
+	}
+
 	return &client{
 		clientOpts: &clientOpts{
 			RequestMod:    opts.RequestModifiers,
 			ResponseMod:   opts.ResponseModifiers,
 			Configuration: opts.Configuration,
 			Instrumenter:  opts.Instrumenter,
+			root:          fc,
 		},
-		c: &fasthttp.Client{
-			Name:                opts.UserAgent,
-			TLSConfig:           opts.TLSConfig,
-			Dial:                opts.Dial,
-			Transport:           opts.Transport,
-			RetryIfErr:          retryIfErr,
-			StreamResponseBody:  opts.StreamResponse,
-			ReadTimeout:         opts.Timeout,
-			WriteTimeout:        opts.Timeout,
-			MaxResponseBodySize: opts.MaxResponseBody,
-		},
+		c:       fc,
 		baseURL: opts.BaseURL,
 		ctx:     opts.Context,
 	}

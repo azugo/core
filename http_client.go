@@ -9,10 +9,16 @@ func (a *App) initHTTPClient() {
 		return
 	}
 
-	a.httpClient = http.NewClient(
+	opts := []http.Option{
 		http.Instrumenter(a.Instrumenter()),
 		http.Context(a.bgctx),
-	)
+	}
+
+	if a.config != nil && a.config.Ready() && a.config.HTTPClient != nil {
+		opts = append(opts, a.config.HTTPClient)
+	}
+
+	a.httpClient = http.NewClient(opts...)
 }
 
 // HTTPClient returns the application HTTP client, optionally using a named configuration.

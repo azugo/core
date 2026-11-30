@@ -44,11 +44,21 @@ func (c client) do(req *Request, fn func([]byte) error) error {
 		return err
 	}
 
+	// fasthttp does not limit a streamed body, so it is read here within the client's limit.
+	if limit := c.c.MaxResponseBodySize; limit > 0 && resp.IsBodyStream() {
+		raw, err := resp.ReadBody(limit)
+		if err != nil {
+			return err
+		}
+
+		resp.SetBodyRaw(raw)
+	}
+
 	if err := resp.Error(); err != nil {
 		return err
 	}
 
-	body, err := resp.BodyUncompressed()
+	body, err := resp.BodyUncompressedWithLimit(c.c.MaxResponseBodySize)
 	if err != nil {
 		return err
 	}

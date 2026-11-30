@@ -17,6 +17,9 @@ import (
 // Response instance MUST NOT be used from concurrently running goroutines.
 type Response struct {
 	*fasthttp.Response
+
+	// maxBodySize is the response size limit of the client that read the response.
+	maxBodySize int
 }
 
 // Success returns true if the response status code is 2xx.
@@ -38,7 +41,33 @@ func (r Response) Error() error {
 	case StatusUnauthorized:
 		return UnauthorizedError{}
 	default:
-		body, _ := r.BodyUncompressed()
+		// The body is capped, as only its start makes the message; a streamed one keeps its start.
+		limit := 1024 * 1024 // 1 MiB
+		if r.maxBodySize > 0 && r.maxBodySize < limit {
+			limit = r.maxBodySize
+		}
+
+		if r.IsBodyStream() {
+			raw, _ := r.ReadBody(limit)
+			r.SetBodyRaw(raw)
+		}
+
+		// The Append functions keep what they decoded before hitting the limit.
+		var body []byte
+
+		switch enc := r.Header.ContentEncoding(); {
+		case len(enc) == 0:
+			body = r.Body()
+		case bytes.EqualFold(enc, []byte("gzip")):
+			body, _ = fasthttp.AppendGunzipBytesWithLimit(nil, r.Body(), limit)
+		case bytes.EqualFold(enc, []byte("deflate")):
+			body, _ = fasthttp.AppendInflateBytesWithLimit(nil, r.Body(), limit)
+		case bytes.EqualFold(enc, []byte("br")):
+			body, _ = fasthttp.AppendUnbrotliBytesWithLimit(nil, r.Body(), limit)
+		case bytes.EqualFold(enc, []byte("zstd")):
+			body, _ = fasthttp.AppendUnzstdBytesWithLimit(nil, r.Body(), limit)
+		}
+
 		if len(body) > 0 && bytes.Equal(r.Header.ContentType(), strContentTypeJSON) {
 			e := ErrorResponse{}
 			if err := json.Unmarshal(body, &e); err == nil && len(e.Errors) > 0 {
@@ -117,6 +146,7 @@ func (c client) NewResponse() *Response {
 func (c client) ReleaseResponse(res *Response) {
 	r := res.Response
 	res.Response = nil
+	res.maxBodySize = 0
 
 	fasthttp.ReleaseResponse(r)
 	c.ResponsePool.Put(res)

@@ -114,6 +114,7 @@ const (
 	HeaderXDownloadOptions                = "X-Download-Options"
 	HeaderXForwardedFor                   = "X-Forwarded-For"
 	HeaderXForwardedHost                  = "X-Forwarded-Host"
+	HeaderXForwardedPrefix                = "X-Forwarded-Prefix"
 	HeaderXForwardedProto                 = "X-Forwarded-Proto"
 	HeaderXFrameOptions                   = "X-Frame-Options"
 	HeaderXPermittedCrossDomainPolicies   = "X-Permitted-Cross-Domain-Policies"
