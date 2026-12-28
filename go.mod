@@ -3,7 +3,7 @@ module azugo.io/core
 go 1.26.0
 
 require (
-	github.com/cenkalti/backoff/v7 v7.1.0
+	github.com/cenkalti/backoff/v7 v7.1.5
 	github.com/dgraph-io/ristretto/v2 v2.4.2
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/go-quicktest/qt v1.102.0
@@ -15,7 +15,7 @@ require (
 	github.com/spf13/viper v1.21.0
 	github.com/valkey-io/valkey-go v1.0.81
 	github.com/valyala/bytebufferpool v1.0.0
-	github.com/valyala/fasthttp v1.84.0
+	github.com/valyala/fasthttp v1.85.0
 	go.elastic.co/ecszap v1.0.3
 	go.uber.org/zap v1.28.0
 	golang.org/x/crypto v0.62.0

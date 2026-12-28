@@ -26,6 +26,7 @@ type memoryCache[T any] struct {
 	serialize       bool
 	sensitive       bool
 	lock            sync.Mutex
+	closeLock       sync.RWMutex
 	loader          func(ctx context.Context, key string) (any, error)
 	instrumenter    instrumenter.Instrumenter
 }
@@ -124,7 +125,11 @@ func (c *memoryCache[T]) loadAndCache(ctx context.Context, key string) (T, error
 		return zero, fmt.Errorf("invalid value from loader: %v", raw)
 	}
 
-	if err = c.set(key, v, c.ttl); err != nil {
+	c.closeLock.RLock()
+	err = c.set(key, v, c.ttl)
+	c.closeLock.RUnlock()
+
+	if err != nil {
 		return zero, err
 	}
 
@@ -137,13 +142,20 @@ func (c *memoryCache[T]) Get(ctx context.Context, key string, _ ...ItemOption[T]
 	var val T
 
 	if c.serialize {
+		c.closeLock.RLock()
+
 		if c.serializedCache == nil {
+			c.closeLock.RUnlock()
 			finish(ErrCacheClosed)
 
 			return val, ErrCacheClosed
 		}
 
-		if b, found := c.serializedCache.Get(key); found {
+		b, found := c.serializedCache.Get(key)
+
+		c.closeLock.RUnlock()
+
+		if found {
 			c.observe(ctx, InstrumentationGetHit, key)(nil)
 
 			v, err := c.unmarshal(b)
@@ -152,13 +164,20 @@ func (c *memoryCache[T]) Get(ctx context.Context, key string, _ ...ItemOption[T]
 			return v, err
 		}
 	} else {
+		c.closeLock.RLock()
+
 		if c.cache == nil {
+			c.closeLock.RUnlock()
 			finish(ErrCacheClosed)
 
 			return val, ErrCacheClosed
 		}
 
-		if v, found := c.cache.Get(key); found {
+		v, found := c.cache.Get(key)
+
+		c.closeLock.RUnlock()
+
+		if found {
 			c.observe(ctx, InstrumentationGetHit, key)(nil)
 			finish(nil)
 
@@ -223,6 +242,9 @@ func (c *memoryCache[T]) set(key string, v T, ttl time.Duration) error {
 
 // Sync waits until every buffered write has been applied.
 func (c *memoryCache[T]) Sync(context.Context) error {
+	c.closeLock.RLock()
+	defer c.closeLock.RUnlock()
+
 	if c.serialize {
 		if c.serializedCache == nil {
 			return ErrCacheClosed
@@ -416,6 +438,9 @@ func (c *memoryCache[T]) Expire(ctx context.Context, key string, ttl time.Durati
 func (c *memoryCache[T]) TTL(ctx context.Context, key string) (time.Duration, bool, error) {
 	finish := c.observe(ctx, InstrumentationGet, key)
 
+	c.closeLock.RLock()
+	defer c.closeLock.RUnlock()
+
 	if c.serialize {
 		if c.serializedCache == nil {
 			finish(ErrCacheClosed)
@@ -516,15 +541,22 @@ func (c *memoryCache[T]) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+// Close stops the cache once operations in flight have finished.
 func (c *memoryCache[T]) Close() {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+
+	c.closeLock.Lock()
+	defer c.closeLock.Unlock()
+
 	if c.serialize {
 		if c.serializedCache != nil {
-			c.serializedCache.Clear()
+			c.serializedCache.Close()
 			c.serializedCache = nil
 		}
 	} else {
 		if c.cache != nil {
-			c.cache.Clear()
+			c.cache.Close()
 			c.cache = nil
 		}
 	}

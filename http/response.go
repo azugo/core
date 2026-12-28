@@ -75,7 +75,7 @@ func (r Response) Error() error {
 		switch {
 		case len(enc) == 0:
 			body = r.Body()
-		case bytes.EqualFold(enc, []byte("gzip")):
+		case bytes.EqualFold(enc, []byte("gzip")), bytes.EqualFold(enc, []byte("x-gzip")):
 			buf.B, _ = fasthttp.AppendGunzipBytesWithLimit(buf.B[:0], r.Body(), decodeLimit)
 			body = buf.B
 		case bytes.EqualFold(enc, []byte("deflate")):

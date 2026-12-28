@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -525,4 +526,64 @@ func TestMemoryCacheSensitiveKeys(t *testing.T) {
 		InstrumentationLoader + "|sessions:<redacted>|",
 		InstrumentationSet + "|plain:key|plain",
 	}))
+}
+
+func TestMemoryCacheCloseStopsGoroutines(t *testing.T) {
+	before := runtime.NumGoroutine()
+
+	for range 100 {
+		c := New(MemoryCache)
+		qt.Assert(t, qt.IsNil(c.Start(context.TODO())))
+
+		_, err := Create[string](c, "plain")
+		qt.Assert(t, qt.IsNil(err))
+
+		_, err = Create[string](c, "serialized", Serialize(true))
+		qt.Assert(t, qt.IsNil(err))
+
+		c.Close()
+	}
+
+	time.Sleep(200 * time.Millisecond)
+
+	qt.Check(t, qt.IsTrue(runtime.NumGoroutine()-before <= 5))
+}
+
+func TestMemoryCacheCloseDuringUse(t *testing.T) {
+	for range 50 {
+		c := New(MemoryCache)
+		qt.Assert(t, qt.IsNil(c.Start(context.TODO())))
+
+		i, err := Create[string](c, "test", Loader(func(context.Context, string) (any, error) {
+			return "loaded", nil
+		}))
+		qt.Assert(t, qt.IsNil(err))
+
+		var wg sync.WaitGroup
+
+		for w := range 8 {
+			wg.Go(func() {
+				for n := range 200 {
+					key := strconv.Itoa(n % 16)
+
+					switch w % 4 {
+					case 0:
+						_, _ = i.Get(context.TODO(), key)
+					case 1:
+						_ = i.Set(context.TODO(), key, "value")
+					case 2:
+						_, _, _ = i.TTL(context.TODO(), key)
+					default:
+						_ = i.Sync(context.TODO())
+					}
+				}
+			})
+		}
+
+		c.Close()
+		wg.Wait()
+
+		_, err = i.Get(context.TODO(), "key")
+		qt.Check(t, qt.ErrorIs(err, ErrCacheClosed))
+	}
 }
